@@ -48,6 +48,46 @@ describe('Parser', () => {
     expect(result.data.ROOT_CONFIG).toBe(true);
   });
 
+  it('should parse XML-style <GROUP> blocks correctly', () => {
+    const content = `
+      <DATABASE>
+      PORT=5432
+      HOST=db.local
+      </DATABASE>
+    `;
+    const result = Parser.parse(content);
+    expect(result.data.DATABASE).toBeDefined();
+    expect((result.data.DATABASE as any).PORT).toBe(5432);
+    expect((result.data.DATABASE as any).HOST).toBe('db.local');
+  });
+
+  it('should parse inline <GROUP> KEY=value declarations', () => {
+    const content = `
+      <AWS> ENDPOINT=http://localhost:4566
+      <AWS> REGION=us-west-2
+    `;
+    const result = Parser.parse(content);
+    expect(result.data.AWS).toBeDefined();
+    expect((result.data.AWS as any).ENDPOINT).toBe('http://localhost:4566');
+    expect((result.data.AWS as any).REGION).toBe('us-west-2');
+    expect(result.metadata.style).toBe('grouped');
+  });
+
+  it('should handle mixed [GROUP] and <GROUP> syntax in the same file', () => {
+    const content = `
+      <SERVER>
+      PORT=3000
+      </SERVER>
+
+      [DATABASE]
+      HOST=localhost
+      [/DATABASE]
+    `;
+    const result = Parser.parse(content);
+    expect((result.data.SERVER as any).PORT).toBe(3000);
+    expect((result.data.DATABASE as any).HOST).toBe('localhost');
+  });
+
   it('should ignore comments', () => {
     const content = `
       # This is a comment

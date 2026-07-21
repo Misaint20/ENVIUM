@@ -1,45 +1,107 @@
-import { EnviumConfig, EnvData, SchemaNode, InferSchema, EnvProxy, ParseResult } from './types/index';
+import { EnviumConfig, EnvData, SchemaNode, EnvProxy, ParseResult } from './types/index';
 import { Parser } from './core/Parser.js';
 import { NativeValidator } from './validation/NativeValidator';
 import { DevStrategy } from './security/DevStrategy';
 import { ProdStrategy } from './security/ProdStrategy';
 import { Injector } from './core/Injector';
 import { ProxyFactory } from './core/ProxyFactory';
-import { addFlatAliasesToData } from './utils/flattening';
+import { addFlatAliasesToData } from './utils/flattening/index.js';
+import { autoGroupEnvData, serializeEnv } from './utils/envSerializer.js';
 import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
 import { EventEmitter } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
+
+function deepMerge(base: EnvData, override: EnvData): void {
+  for (const key in override) {
+    if (!Object.prototype.hasOwnProperty.call(override, key)) continue;
+    const overrideVal = override[key];
+    const baseVal = base[key];
+    if (typeof overrideVal === 'object' && overrideVal !== null && !Array.isArray(overrideVal) &&
+        typeof baseVal === 'object' && baseVal !== null && !Array.isArray(baseVal)) {
+      deepMerge(baseVal as EnvData, overrideVal as EnvData);
+    } else {
+      base[key] = overrideVal;
+    }
+  }
+}
 
 let proxyEnv: any = {};
 let isInitialized = false;
-let activeMode = 'development';
-let eventEmitter: EventEmitter;
+let activeMode: 'development' | 'production' = 'development';
+let eventEmitter: EventEmitter | undefined;
+let currentStrategy: any = null;
 
-export function init<T extends SchemaNode>(
+const RESERVED_PROPS = new Set<string | symbol>([
+  'init', 'isInitialized', 'activeMode',
+  'on', 'off', 'emit', 'onChange', 'destroy', 'env',
+  Symbol.for('nodejs.util.inspect.custom') as unknown as string,
+]);
+
+function isEnvVar(prop: string | symbol): boolean {
+  return typeof prop === 'string' && !RESERVED_PROPS.has(prop);
+}
+
+function initialize<T extends SchemaNode>(
   config: EnviumConfig & { schema?: T } = {}
-): EnvProxy<T> {
-  if (isInitialized) return proxyEnv;
+): void {
+  if (isInitialized) return;
 
   const path = config.path || '.env';
-
   eventEmitter = new EventEmitter();
+  eventEmitter.setMaxListeners(50);
 
   let parseResult: ParseResult;
   try {
-    let content = '';
     if (fs.existsSync(path)) {
-      content = fs.readFileSync(path, 'utf8');
+      const content = fs.readFileSync(path, 'utf8');
+      parseResult = Parser.parse(content);
+    } else {
+      parseResult = Parser.parse('');
     }
-    parseResult = Parser.parse(content);
   } catch (error) {
     throw new Error(`[Envium] Failed to parse .env file at ${path}: ${error}`);
   }
 
   const parsedNodeEnv = (parseResult.data as any).NODE_ENV;
   const mode = (config.mode || parsedNodeEnv || process.env.NODE_ENV || 'development').toLowerCase();
-  activeMode = mode;
+  activeMode = mode as 'development' | 'production';
 
-  if (!process.env.NODE_ENV || process.env.NODE_ENV !== mode) {
-    process.env.NODE_ENV = mode;
+  // Load and merge additional env files (e.g. .env.local, .env.production)
+  const envFiles = config.envFiles ?? (mode === 'production' ? ['.env.production'] : ['.env.local']);
+  const baseDir = nodePath.dirname(nodePath.resolve(path));
+  for (const envFile of envFiles) {
+    const filePath = nodePath.isAbsolute(envFile) ? envFile : nodePath.resolve(baseDir, envFile);
+    try {
+      if (fs.existsSync(filePath)) {
+        const content = fs.readFileSync(filePath, 'utf8');
+        const overrideResult = Parser.parse(content);
+        deepMerge(parseResult.data, overrideResult.data);
+        parseResult.metadata.groups = [...new Set([...parseResult.metadata.groups, ...overrideResult.metadata.groups])];
+        Object.assign(parseResult.metadata.keySourceMap, overrideResult.metadata.keySourceMap);
+        if (overrideResult.metadata.style !== 'flat') {
+          parseResult.metadata.style = overrideResult.metadata.style;
+        }
+        console.log(`[Envium] Loaded ${filePath} (${Object.keys(overrideResult.data).length} keys)`);
+      }
+    } catch (error) {
+      console.warn(`[Envium] Failed to parse env file ${filePath}: ${error}`);
+    }
+  }
+
+  if (config.autoGroup && mode === 'development') {
+    const originalSerialized = serializeEnv(parseResult.data);
+    const grouped = autoGroupEnvData(parseResult.data);
+    const newContent = serializeEnv(grouped);
+    if (newContent !== originalSerialized) {
+      try {
+        fs.writeFileSync(path, newContent, 'utf8');
+        parseResult = Parser.parse(newContent);
+        console.log(`[Envium] Auto-grouped flat env vars in ${path} (prefix-based grouping)`);
+      } catch (e) {
+        console.warn(`[Envium] Could not auto-group .env file: ${e}`);
+      }
+    }
   }
 
   let unifiedData = parseResult.data;
@@ -47,8 +109,8 @@ export function init<T extends SchemaNode>(
     try {
       unifiedData = Injector.unflattenAndMerge(
         parseResult.data,
-        parseResult.metadata,
-        config.schema
+        config.schema,
+        process.env as Record<string, string>
       );
       NativeValidator.validate(unifiedData, config.schema);
     } catch (error) {
@@ -57,30 +119,43 @@ export function init<T extends SchemaNode>(
   }
 
   addFlatAliasesToData(unifiedData, config.schema);
-
   Injector.createFlatAliases(unifiedData);
 
-  const strategy = mode === 'production'
+  currentStrategy = mode === 'production'
     ? new ProdStrategy()
     : new DevStrategy(path);
 
-  strategy.apply(process.env, unifiedData);
+  currentStrategy.apply(process.env, unifiedData);
 
-  proxyEnv = ProxyFactory.createEventedProxy(unifiedData, strategy, eventEmitter);
+  proxyEnv = ProxyFactory.createEventedProxy(unifiedData, currentStrategy, eventEmitter);
 
-  if (strategy instanceof DevStrategy && config.watch !== false) {
-    let previousState = { ...unifiedData };
+  if (currentStrategy instanceof DevStrategy && config.watch !== false) {
+    let previousState = structuredClone(unifiedData);
 
-    strategy.on('reload', (newParsedData: EnvData) => {
+    currentStrategy.on('reload', (newParsedData: EnvData) => {
       try {
         let reloadData = newParsedData;
         if (config.schema) {
           reloadData = Injector.unflattenAndMerge(
-            { ...newParsedData },
-            { style: 'grouped', keySourceMap: {}, groups: [] },
-            config.schema
+            structuredClone(newParsedData),
+            config.schema,
+            process.env as Record<string, string>
           );
           NativeValidator.validate(reloadData, config.schema);
+        }
+
+        if (config.autoGroup && mode === 'development') {
+          const reloadSerialized = serializeEnv(reloadData);
+          const regrouped = autoGroupEnvData(reloadData);
+          const newSerialized = serializeEnv(regrouped);
+          if (newSerialized !== reloadSerialized) {
+            try {
+              fs.writeFileSync(path, newSerialized, 'utf8');
+              reloadData = Parser.parse(newSerialized).data;
+            } catch (e) {
+              console.warn('[Envium] Could not auto-group on reload:', e);
+            }
+          }
         }
 
         addFlatAliasesToData(reloadData, config.schema);
@@ -90,8 +165,7 @@ export function init<T extends SchemaNode>(
 
         const allKeys = new Set([...Object.keys(previousState), ...Object.keys(reloadData)]);
         allKeys.forEach((key) => {
-          // Use JSON.stringify to compare potentially nested objects
-          if (JSON.stringify(previousState[key]) !== JSON.stringify(reloadData[key])) {
+          if (!isDeepStrictEqual(previousState[key], reloadData[key])) {
             changedKeys.push(key);
             changes[key] = { old: previousState[key], new: reloadData[key] };
           }
@@ -99,19 +173,15 @@ export function init<T extends SchemaNode>(
 
         if (changedKeys.length === 0) return;
 
-        previousState = { ...reloadData };
+        previousState = structuredClone(reloadData);
 
         Object.keys(unifiedData).forEach(key => delete unifiedData[key]);
         Object.assign(unifiedData, reloadData);
 
-        const changeEvent = {
-          keys: changedKeys,
-          changes,
-          data: unifiedData
-        };
+        const changeEvent = { keys: changedKeys, changes, data: unifiedData };
 
-        eventEmitter.emit('change', changeEvent);
-        eventEmitter.emit('reload', changeEvent);
+        eventEmitter!.emit('change', changeEvent);
+        eventEmitter!.emit('reload', changeEvent);
       } catch (e: any) {
         console.error('[Envium] Hot-Reload rejected due to schema error:', e.message);
       }
@@ -119,110 +189,156 @@ export function init<T extends SchemaNode>(
   }
 
   isInitialized = true;
-  return proxyEnv;
 }
 
-const envRootTarget: any = {};
+function cleanup(): void {
+  if (currentStrategy && typeof currentStrategy.destroy === 'function') {
+    currentStrategy.destroy();
+  }
+  if (eventEmitter) {
+    eventEmitter.removeAllListeners();
+  }
+  isInitialized = false;
+  activeMode = 'development';
+  proxyEnv = {};
+  currentStrategy = null;
+  eventEmitter = undefined;
+}
 
-Object.defineProperty(envRootTarget, Symbol.for('nodejs.util.inspect.custom'), {
-  configurable: true,
-  enumerable: false,
-  writable: true,
-  value: () => (activeMode === 'production' ? {} : proxyEnv),
-});
+const enviumTarget: any = { init: initialize };
 
-export const env: any = new Proxy(envRootTarget, {
-  get(target, prop: string | symbol) {
-    if (!isInitialized) {
+function createEnviumProxy(): any {
+  return new Proxy(enviumTarget, {
+    get(_target, prop: string | symbol) {
+      if (prop === 'init') return initialize;
+      if (prop === 'isInitialized') return isInitialized;
+      if (prop === 'activeMode') return activeMode;
+      if (prop === 'env') return envium;
+
+      if (prop === 'on') {
+        return (event: string, listener: (...args: any[]) => void) => eventEmitter?.on(event, listener);
+      }
+      if (prop === 'off') {
+        return (event: string, listener?: (...args: any[]) => void) => eventEmitter?.off(event, listener!);
+      }
+      if (prop === 'emit') {
+        return (event: string, ...args: any[]) => eventEmitter?.emit(event, ...args) ?? false;
+      }
+      if (prop === 'onChange') {
+        return (keys: string | string[], listener: (changes: any) => void) => {
+          if (!eventEmitter) return;
+          const keysToWatch = Array.isArray(keys) ? keys : [keys];
+          eventEmitter.on('change', (event: any) => {
+            const hasRelevantChange = event.keys.some((key: string) =>
+              keysToWatch.some((watchKey: string) => key.includes(watchKey))
+            );
+            if (hasRelevantChange) listener(event);
+          });
+        };
+      }
+      if (prop === 'destroy') return cleanup;
+
+      if (prop === Symbol.toPrimitive) {
+        return (hint: string) => {
+          if (hint === 'number') return NaN;
+          if (hint === 'string') return isInitialized ? '[Envium: Initialized]' : '[Envium: Uninitialized]';
+          return isInitialized ? '[Envium: Initialized]' : '[Envium: Uninitialized]';
+        };
+      }
+
       if (prop === Symbol.for('nodejs.util.inspect.custom')) {
-        return () => '[Envium: Uninitialized]';
+        return () => {
+          if (!isInitialized) return '[Envium: Uninitialized]';
+          return activeMode === 'production' ? {} : proxyEnv;
+        };
       }
-      if (Reflect.has(target, prop)) {
-        return Reflect.get(target, prop);
-      }
-      throw new Error('[Envium] Not initialized! Call init() before accessing env variables.');
-    }
 
-    if (Reflect.has(target, prop)) {
-      return Reflect.get(target, prop);
-    }
-
-    return proxyEnv[prop as string];
-  },
-
-  getOwnPropertyDescriptor(target, prop: string | symbol) {
-    if (prop === Symbol.for('nodejs.util.inspect.custom')) {
-      return {
-        configurable: true,
-        enumerable: false,
-        value: () => (activeMode === 'production' ? {} : proxyEnv),
-        writable: true,
-      };
-    }
-
-    if (Reflect.has(target, prop)) {
-      return Object.getOwnPropertyDescriptor(target, prop);
-    }
-
-    if (isInitialized && proxyEnv) {
-      return Object.getOwnPropertyDescriptor(proxyEnv, prop);
-    }
-
-    return undefined;
-  },
-
-  ownKeys(target) {
-    return Reflect.ownKeys(proxyEnv);
-  }
-});
-
-Object.defineProperty(env, 'on', {
-  value: (event: string, listener: (...args: any[]) => void) => {
-    if (eventEmitter) eventEmitter.on(event, listener);
-  },
-  enumerable: false,
-  configurable: false
-});
-
-Object.defineProperty(env, 'off', {
-  value: (event: string, listener: (...args: any[]) => void) => {
-    if (eventEmitter) eventEmitter.off(event, listener);
-  },
-  enumerable: false,
-  configurable: false
-});
-
-Object.defineProperty(env, 'emit', {
-  value: (event: string, ...args: any[]) => {
-    return eventEmitter ? eventEmitter.emit(event, ...args) : false;
-  },
-  enumerable: false,
-  configurable: false
-});
-
-Object.defineProperty(env, 'onChange', {
-  value: (keys: string | string[], listener: (changes: any) => void) => {
-    const keysToWatch = Array.isArray(keys) ? keys : [keys];
-    if (eventEmitter) {
-      eventEmitter.on('change', (event: any) => {
-        const hasRelevantChange = event.keys.some((key: string) => 
-          keysToWatch.some(watchKey => key.includes(watchKey))
-        );
-        if (hasRelevantChange) {
-          listener(event);
+      if (isEnvVar(prop)) {
+        if (!isInitialized) {
+          throw new Error('[Envium] Not initialized! Call envium.init() before accessing env variables.');
         }
-      });
-    }
-  },
-  enumerable: false,
-  configurable: false
-});
+        return proxyEnv[prop];
+      }
 
-export const envium = {
-  init,
-  get env() {
-    return env;
-  }
-};
+      return Reflect.get(enviumTarget, prop);
+    },
 
+    set(_target, prop: string | symbol, value: any) {
+      if (prop === 'isInitialized' || prop === 'activeMode') {
+        throw new TypeError(`[Envium] Cannot assign to read-only property '${String(prop)}'`);
+      }
+      if (isEnvVar(prop) && isInitialized) {
+        proxyEnv[prop] = value;
+        return true;
+      }
+      return Reflect.set(enviumTarget, prop, value);
+    },
+
+    has(_target, prop: string | symbol) {
+      if (RESERVED_PROPS.has(prop)) return true;
+      if (isInitialized && proxyEnv) return prop in proxyEnv;
+      return false;
+    },
+
+    ownKeys() {
+      if (!isInitialized || !proxyEnv) return ['init', 'isInitialized', 'activeMode'];
+      const envKeys = Reflect.ownKeys(proxyEnv);
+      const reservedKeys: (string | symbol)[] = [
+        'init', 'isInitialized', 'activeMode', 'on', 'off', 'emit', 'onChange', 'destroy', 'env',
+      ];
+      return [...new Set([...envKeys, ...reservedKeys])];
+    },
+
+    getOwnPropertyDescriptor(_target, prop: string | symbol) {
+      if (prop === 'isInitialized') {
+        return { configurable: true, enumerable: true, get: () => isInitialized, set: undefined };
+      }
+      if (prop === 'activeMode') {
+        return { configurable: true, enumerable: true, get: () => activeMode, set: undefined };
+      }
+      if (prop === 'init' || prop === 'on' || prop === 'off' || prop === 'emit' || prop === 'onChange' || prop === 'destroy' || prop === 'env') {
+        return undefined;
+      }
+      if (isInitialized && proxyEnv) {
+        return Object.getOwnPropertyDescriptor(proxyEnv, prop) ?? undefined;
+      }
+      return undefined;
+    },
+  });
+}
+
+const envium: any = createEnviumProxy();
+
+export { envium };
+
+/** Backward compat: `env` is the same as `envium` */
+export const env = envium;
+
+/** Backward compat: standalone `init()` function */
+export const init = initialize;
+
+/** Backward compat: default export */
 export default envium;
+
+// Utility exports for manual testing and advanced use cases
+export { autoGroupEnvData } from './utils/envSerializer.js';
+export { serializeEnv, serializeFlatEnv } from './utils/envSerializer.js';
+
+export type {
+  EnvData,
+  EnvValue,
+  EnvGroup,
+  EnvChanges,
+  EnvProxy,
+  EnviumConfig,
+  SchemaNode,
+  FieldSpec,
+  FieldDefinition,
+  FieldType,
+  ParseResult,
+  ParseMetadata,
+  InferSchema,
+  SchemaField,
+} from './types/index.js';
+
+export { defineSchema } from './types/index.js';

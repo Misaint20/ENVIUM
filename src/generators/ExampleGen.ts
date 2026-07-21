@@ -2,9 +2,6 @@ import { SchemaNode, FieldDefinition } from '../types';
 import * as fs from 'node:fs';
 
 export class ExampleGen {
-  /**
-   * Generates a robust `.env.example` structure based on schema groupings.
-   */
   static generate(schema: SchemaNode, outputPath: string = '.env.example'): void {
     const lines = ExampleGen.traverseSchemaForExample(schema);
     fs.writeFileSync(outputPath, lines, 'utf8');
@@ -19,7 +16,7 @@ export class ExampleGen {
         const node = schema[key];
         
         if (typeof node === 'object' && node !== null && !('type' in node)) {
-          groupResult += `\n[${key}]\n`;
+          groupResult += `\n<${key}>\n`;
           for (const subKey in node) {
             const subNode = (node as SchemaNode)[subKey] as FieldDefinition;
             if (subNode.description) {

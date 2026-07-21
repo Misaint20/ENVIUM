@@ -1,0 +1,24 @@
+{
+  "name": "envium-manual-test",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Manual test project for envium-js library",
+  "scripts": {
+    "01:basics": "tsx src/01-basics.ts",
+    "02:groups": "tsx src/02-groups.ts",
+    "03:events": "tsx src/03-events.ts",
+    "04:casting": "tsx src/04-casting.ts",
+    "05:auto-group": "tsx src/05-auto-group.ts",
+    "06:production": "NODE_ENV=production tsx src/06-production.ts",
+    "run:all": "bash run-all.sh"
+  },
+  "dependencies": {
+    "envium-js": "file:/Users/misaintmurillo/Documents/CodigosVSC/Envium/envium-js-1.2.0.tgz"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "tsx": "^4.19.0",
+    "typescript": "^6.0.2"
+  }
+}

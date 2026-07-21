@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Injector } from '../../src/core/Injector.js';
-import { addFlatAliasesToData } from '../../src/utils/flattening.js';
+import { addFlatAliasesToData } from '../../src/utils/flattening/index.js';
 
 describe('Injector Engine', () => {
   it('should powerfully flatten scoped hierarchical environment grouping data properly', () => {
@@ -34,44 +34,52 @@ describe('Injector Engine', () => {
     }).toThrow();
   });
 
-  it('should explicitly unflatten structural process.env setups dynamically natively relying on schema architecture mapping (Vercel behavior)', () => {
-    // Setup flat system vars simulating Vercel/AWS flat layouts
-    process.env['FRONTEND_PORT'] = '80';
-    process.env['FRONTEND_URL'] = 'https://production.com';
-    
+  it('should unflatten flat process.env keys into nested schema via unflattenAndMerge (Vercel behavior)', () => {
+    // Simulate Vercel/AWS flat layout using a dedicated env object (no global pollution)
+    const env: any = {
+      FRONTEND_PORT: '80',
+      FRONTEND_URL: 'https://production.com'
+    };
+
     const schema: any = {
       FRONTEND: {
         PORT: { type: 'number', required: true },
         URL: { type: 'string', required: true }
       }
     };
-    
-    const data: any = {};
-    Injector.unflattenSchema(data, schema);
-    
-    expect(data.FRONTEND).toBeDefined();
-    expect(data.FRONTEND.PORT).toBe(80);
-    expect(data.FRONTEND.URL).toBe('https://production.com');
+
+    const merged = Injector.unflattenAndMerge(
+      {},
+      schema,
+      env
+    );
+
+    expect(merged.FRONTEND).toBeDefined();
+    expect(merged.FRONTEND.PORT).toBe(80);
+    expect(merged.FRONTEND.URL).toBe('https://production.com');
   });
 
-  it('should unflatten structured rootData natively when not present in process.env (like parsed .env)', () => {
-    // AWS_ENDPOINT is present in rootData (parsed .env), but not in process.env
-    const rootData: any = {
+  it('should unflatten flat keys from parsed .env into nested schema (like AWS_ENDPOINT → AWS.ENDPOINT)', () => {
+    const parsedData: any = {
       AWS_ENDPOINT: 'http://localhost:4566'
     };
-    
+
     const schema: any = {
       AWS: {
         ENDPOINT: { type: 'string', required: true }
       }
     };
-    
-    Injector.unflattenSchema(rootData, schema);
-    
-    expect(rootData.AWS).toBeDefined();
-    expect(rootData.AWS.ENDPOINT).toBe('http://localhost:4566');
-    // Ensure the flat key was cleaned up
-    expect(rootData.AWS_ENDPOINT).toBeUndefined();
+
+    const merged = Injector.unflattenAndMerge(
+      parsedData,
+      schema,
+      {} // no process.env involvement
+    );
+
+    expect(merged.AWS).toBeDefined();
+    expect(merged.AWS.ENDPOINT).toBe('http://localhost:4566');
+    // Flat key should be consumed/removed during merge
+    expect((merged as any).AWS_ENDPOINT).toBeUndefined();
   });
 
   it('should map unnested flat env keys into grouped schema root', () => {
@@ -87,7 +95,7 @@ describe('Injector Engine', () => {
       }
     };
 
-    const merged = Injector.unflattenAndMerge({}, { style: 'flat', keySourceMap: {}, groups: [] }, schema, processEnv);
+    const merged = Injector.unflattenAndMerge({}, schema, processEnv);
 
     expect(merged.data).toBeDefined();
     expect(merged.data.PORT).toBe(4000);
@@ -103,7 +111,7 @@ describe('Injector Engine', () => {
       PORT: { type: 'number', required: true }
     };
 
-    const merged = Injector.unflattenAndMerge({}, { style: 'flat', keySourceMap: {}, groups: [] }, schema, processEnv);
+    const merged = Injector.unflattenAndMerge({}, schema, processEnv);
 
     expect(merged.PORT).toBe(4000);
   });
@@ -121,7 +129,7 @@ describe('Injector Engine', () => {
       }
     };
 
-    const merged = Injector.unflattenAndMerge(parsedData, { style: 'flat', keySourceMap: {}, groups: [] }, schema, {});
+    const merged = Injector.unflattenAndMerge(parsedData, schema, {});
 
     expect(merged.AWS).toBeDefined();
     expect(merged.AWS.ENDPOINT).toBe('http://localhost:4566');
@@ -142,12 +150,12 @@ describe('Injector Engine', () => {
       }
     };
 
-    const merged = Injector.unflattenAndMerge({}, { style: 'flat', keySourceMap: {}, groups: [] }, schema, processEnv);
+    const merged = Injector.unflattenAndMerge({}, schema, processEnv);
 
     expect(merged.AWS).toBeDefined();
     expect(merged.AWS.REGION).toBe('us-east-1');
 
-    const merged2 = Injector.unflattenAndMerge({}, { style: 'flat', keySourceMap: {}, groups: [] }, schema, { REGION: 'us-east-2' });
+    const merged2 = Injector.unflattenAndMerge({}, schema, { REGION: 'us-east-2' });
     expect(merged2.AWS).toBeDefined();
     expect(merged2.AWS.REGION).toBe('us-east-2');
   });
@@ -164,7 +172,7 @@ describe('Injector Engine', () => {
       }
     };
 
-    const merged = Injector.unflattenAndMerge({}, { style: 'flat', keySourceMap: {}, groups: [] }, schema, processEnv);
+    const merged = Injector.unflattenAndMerge({}, schema, processEnv);
     expect(merged.DATABASE).toBeDefined();
     expect(merged.DATABASE.HOST).toBe('db-host');
     // Since fallback is enabled, plain HOST is considered for mapping if unique leaf exists; we avoid phantom top-level HOST

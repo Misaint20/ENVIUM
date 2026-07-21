@@ -1,22 +1,10 @@
 import { EnvData, IStrategy } from '../types/index.js';
 
 export class ProxyFactory {
-    /**
-     * Creates the root proxy for the environment data
-     * @param data - The environment data to proxy (strategy should already be applied)
-     * @param strategy - Security strategy for nested operations
-     * @returns Proxy with Symbol support for inspection
-     */
     static createRootProxy(data: EnvData, strategy: IStrategy): any {
         return this.createNestedProxy(data, strategy);
     }
 
-    /**
-     * Creates a nested proxy with Symbol inspection support
-     * @param data - The data object to proxy
-     * @param strategy - Security strategy for nested objects
-     * @returns Proxy with full inspection support
-     */
     static createNestedProxy(data: EnvData, strategy: IStrategy): any {
         return new Proxy(data, {
             get(target, prop: string | symbol) {
@@ -67,14 +55,6 @@ export class ProxyFactory {
         });
     }
 
-    /**
-     * Creates a proxy specifically for EventEmitter-like behavior
-     * Combines environment data access with event capabilities
-     * @param data - Environment data
-     * @param strategy - Security strategy
-     * @param eventEmitter - Optional event emitter for watch functionality
-     * @returns Proxy with both data access and event methods
-     */
     static createEventedProxy(
         data: EnvData,
         strategy: IStrategy,

@@ -1,12 +1,7 @@
-import { EnvData, EnvGroup, SchemaNode, ParseMetadata } from '../types/index';
-import { Caster } from './Caster';
-import { mergeFlattAndGrouped, createFlatAliases } from '../utils/flattening';
+import { EnvData, EnvGroup, SchemaNode } from '../types/index';
+import { mergeFlattAndGrouped, createFlatAliases } from '../utils/flattening/index.js';
 
 export class Injector {
-  /**
-   * Flattens a grouped EnvData into a one-dimensional record.
-   * Format: GROUP_KEY
-   */
   static flatten(data: EnvData, prefix = ''): Record<string, string> {
     const result: Record<string, string> = {};
     for (const key in data) {
@@ -24,66 +19,42 @@ export class Injector {
     return result;
   }
 
-  /**
-   * Unified unflattening and merging of flat and grouped environment variables.
-   * Handles both process.env flat keys and parsed grouped structure.
-   */
   static unflattenAndMerge(
     parsedData: EnvData,
-    metadata: ParseMetadata,
     schema?: SchemaNode,
-    processEnv: Record<string, string> = process.env as Record<string, string>
+    processEnv?: Record<string, string>
   ): EnvData {
     let result: EnvData = { ...parsedData };
 
-    const parsedFlat = Injector.flatten(parsedData);
+    // Separate root flat keys from groups to avoid order-dependent overwrites.
+    // Groups (more explicit) should always win over flat keys with the same path.
+    const rootFlatKeys: Record<string, string> = {};
+    const groupsOnly: EnvData = {};
+    for (const key in parsedData) {
+      if (typeof parsedData[key] === 'object' && parsedData[key] !== null && !Array.isArray(parsedData[key])) {
+        groupsOnly[key] = parsedData[key];
+      } else {
+        rootFlatKeys[key] = String(parsedData[key]);
+      }
+    }
 
-    if (schema) {
-      result = mergeFlattAndGrouped(parsedFlat, result, schema, { allowLeafFallback: true });
+    // Groups flatten takes priority over root flat keys
+    const groupsFlat = Injector.flatten(groupsOnly);
+    const parsedFlat: Record<string, string> = { ...rootFlatKeys };
+    for (const key in groupsFlat) {
+      parsedFlat[key] = groupsFlat[key]; // groups win
+    }
+
+    result = mergeFlattAndGrouped(parsedFlat, result, schema, { allowLeafFallback: true });
+
+    // process.env overrides are explicitly passed by the caller (e.g., initialize())
+    if (processEnv) {
       result = mergeFlattAndGrouped(processEnv, result, schema, { allowLeafFallback: true });
-    } else {
-      result = mergeFlattAndGrouped(parsedFlat, result);
-      result = mergeFlattAndGrouped(processEnv, result);
     }
 
     return result;
   }
 
-  /**
-   * Legacy method - kept for backward compatibility but deprecated.
-   * Use unflattenAndMerge instead.
-   */
-  static unflattenSchema(data: EnvData, schema: SchemaNode, prefix = '', rootData: EnvData = data): void {
-    console.warn('[Envium] unflattenSchema is deprecated. Use unflattenAndMerge instead.');
-    for (const key in schema) {
-      if (Object.prototype.hasOwnProperty.call(schema, key)) {
-        const node = schema[key];
-        const flatKey = prefix ? `${prefix}_${key}` : key;
-
-        if (typeof node === 'object' && node !== null && !('type' in node)) {
-          if (!data[key] || typeof data[key] !== 'object') {
-            data[key] = {};
-          }
-          Injector.unflattenSchema(data[key] as EnvData, node as SchemaNode, flatKey, rootData);
-        } else {
-          const envValue = process.env[flatKey];
-          const rootDataValue = rootData[flatKey];
-
-          if (envValue !== undefined) {
-            data[key] = Caster.cast(envValue as string);
-          } else if (rootDataValue !== undefined && prefix !== '') {
-            data[key] = rootDataValue;
-            delete rootData[flatKey];
-          }
-        }
-      }
-    }
-  }
-
-  /**
-   * Creates flat aliases in process.env for cloud platform compatibility.
-   * This ensures that third-party libraries expecting flat keys still work.
-   */
   static createFlatAliases(data: EnvData, target: Record<string, any> = process.env): void {
     const flatAliases = createFlatAliases(data);
 
@@ -94,10 +65,6 @@ export class Injector {
     }
   }
 
-  /**
-   * Injects properties into a target object using Object.defineProperty
-   * to strictly control mutability.
-   */
   static inject(
     target: NodeJS.ProcessEnv | Record<string, any>,
     data: EnvData,

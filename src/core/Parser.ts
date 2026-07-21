@@ -2,10 +2,6 @@ import { Caster } from './Caster';
 import { EnvData, EnvGroup, ParseResult, ParseMetadata } from '../types';
 
 export class Parser {
-  /**
-   * Parses `.env` content, grouping variables if `[GROUP]` syntax is found.
-   * Returns both parsed data and metadata about the parsing process.
-   */
   static parse(envContent: string): ParseResult {
     const lines = envContent.split('\n');
     const result: EnvData = {};
@@ -18,16 +14,28 @@ export class Parser {
     let currentGroup: EnvGroup = result;
     let currentGroupPath: string[] = [];
 
+    // Matches `<GROUP>` or `[GROUP]` at start, then key=value
+    const INLINE_GROUP_RE = /^\s*[<[]\s*([^>\]\s]+)\s*[>\]\s]\s+([^=]+)=(.*)$/;
+    const BLOCK_OPEN_RE = /^\s*[<[]\s*([^>\]\s]+)\s*[>\]\s]*$/;
+    const BLOCK_CLOSE_RE = /^\s*<\/([^>]+)>\s*$|^\s*\[\/([^\]]+)\]\s*$/;
+
     for (let line of lines) {
       line = line.trim();
 
       if (!line || line.startsWith('#')) continue;
 
-      const inlineGroupKvMatch = line.match(/^\s*\[([^\]]+)\]\s+([^=]+)=(.*)$/);
-      if (inlineGroupKvMatch) {
-        const groupName = inlineGroupKvMatch[1].trim();
-        const key = inlineGroupKvMatch[2].trim();
-        let value = inlineGroupKvMatch[3].trim();
+      const closeMatch = line.match(BLOCK_CLOSE_RE);
+      if (closeMatch) {
+        currentGroup = result;
+        currentGroupPath = [];
+        continue;
+      }
+
+      const inlineMatch = line.match(INLINE_GROUP_RE);
+      if (inlineMatch) {
+        const groupName = inlineMatch[1].trim();
+        const key = inlineMatch[2].trim();
+        let value = inlineMatch[3].trim();
 
         if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
           value = value.slice(1, -1);
@@ -51,15 +59,9 @@ export class Parser {
         continue;
       }
 
-      const groupMatch = line.match(/^\s*\[([^\]]+)\]\s*$/);
-      if (groupMatch) {
-        const groupName = groupMatch[1].trim();
-
-        if (groupName.startsWith('/') || groupName === '') {
-          currentGroup = result;
-          currentGroupPath = [];
-          continue;
-        }
+      const openMatch = line.match(BLOCK_OPEN_RE);
+      if (openMatch) {
+        const groupName = openMatch[1].trim();
 
         if (!result[groupName]) {
           result[groupName] = {};
@@ -85,7 +87,6 @@ export class Parser {
         }
 
         const castValue = Caster.cast(value);
-
         currentGroup[key] = castValue;
 
         const nestedKey = [...currentGroupPath, key].join('.');

@@ -24,4 +24,19 @@ describe('Caster Engine', () => {
     expect(Caster.cast('Envium Rules')).toBe('Envium Rules');
     expect(Caster.cast('123abcde')).toBe('123abcde');
   });
+
+  it('should reject non-standard numeric representations like Infinity, hex, and scientific notation', () => {
+    expect(Caster.cast('Infinity')).toBe('Infinity');
+    expect(Caster.cast('-Infinity')).toBe('-Infinity');
+    expect(Caster.cast('1e999')).toBe('1e999');
+    expect(Caster.cast('0x1A')).toBe('0x1A');
+    expect(Caster.cast('0b101')).toBe('0b101');
+    expect(Caster.cast('0o77')).toBe('0o77');
+    expect(Caster.cast('NaN')).toBe('NaN');
+  });
+
+  it('should handle negative floats', () => {
+    expect(Caster.cast('-3.14')).toBe(-3.14);
+    expect(Caster.cast('-0.5')).toBe(-0.5);
+  });
 });

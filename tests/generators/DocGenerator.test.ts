@@ -20,7 +20,7 @@ describe('Documentation Generation', () => {
     
     expect(fsSpy).toHaveBeenCalledWith(
         'unit-test-docs.md', 
-        expect.stringContaining('| `PORT` | `number` | ❌ No | `3000` | Server Boot Protocol Port |'), 
+        expect.stringContaining('| `PORT` | `number` | No | `3000` | Server Boot Protocol Port |'), 
         'utf8'
     );
   });

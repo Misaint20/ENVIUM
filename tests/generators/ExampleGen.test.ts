@@ -25,7 +25,7 @@ describe('Example Generating DX CLI Bridge', () => {
     expect(spyExecution).toHaveBeenCalledWith('testing-pipeline.env.example', expect.stringContaining('# Protocol Port Allocation'), 'utf8');
     expect(spyExecution).toHaveBeenCalledWith('testing-pipeline.env.example', expect.stringContaining('PORT=3000'), 'utf8');
     expect(spyExecution).toHaveBeenCalledWith('testing-pipeline.env.example', expect.stringContaining('API_KEY=(REQUIRED_string)'), 'utf8'); // Placeholder validation check!
-    expect(spyExecution).toHaveBeenCalledWith('testing-pipeline.env.example', expect.stringContaining('[DB]'), 'utf8');
+    expect(spyExecution).toHaveBeenCalledWith('testing-pipeline.env.example', expect.stringContaining('<DB>'), 'utf8');
     expect(spyExecution).toHaveBeenCalledWith('testing-pipeline.env.example', expect.stringContaining('HOST=(REQUIRED_string)'), 'utf8');
   });
 });

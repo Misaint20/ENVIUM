@@ -1,11 +1,10 @@
 name: Publish to npm
 
 on:
-  push:
-    branches:
-      - main
+  release:
+    types:
+      - published
 
-# 💡 ESTA ES LA SECCIÓN QUE FALTA
 permissions:
   contents: read
   id-token: write
@@ -23,11 +22,14 @@ jobs:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Install dependencies
-        run: npm install
+      - name: Install dependencies (secure)
+        run: npm ci --ignore-scripts
 
-      - name: Run tests (Vitest)
-        run: npm run test
+      - name: Audit dependencies (npm audit)
+        run: npm audit --severity moderate
+
+      - name: Run tests with coverage (Vitest)
+        run: npm run test:coverage
 
       - name: Build package
         run: npm run build

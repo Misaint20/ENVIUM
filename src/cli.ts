@@ -4,6 +4,7 @@ import { DocGenerator } from './generators/DocGenerator.js';
 import { ExampleGen } from './generators/ExampleGen.js';
 import { NativeValidator } from './validation/NativeValidator.js';
 import { Parser } from './core/Parser.js';
+import { autoGroupEnvData, serializeEnv, serializeFlatEnv } from './utils/envSerializer.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -11,32 +12,47 @@ const args = process.argv.slice(2);
 const command = args[0];
 const isTsFlag = args.includes('--ts');
 
-async function loadSchema() {
-  const possiblePaths = [
-    path.resolve(process.cwd(), 'envium.config.ts'),
-    path.resolve(process.cwd(), 'envium.config.js'),
-    path.resolve(process.cwd(), 'envium.config.mjs'),
-    path.resolve(process.cwd(), 'envium.config.cjs')
-  ];
+const CONFIG_FILES = ['envium.config.ts', 'envium.config.js', 'envium.config.mjs', 'envium.config.cjs'];
 
-  for (const p of possiblePaths) {
-    if (fs.existsSync(p)) {
-      try {
-        const module = await import(`file://${p}`);
-        return module.default?.schema || module.schema || module.default;
-      } catch (err) {
-        console.error(`[Envium] Error executing ${p}.\nIf you use native TS, remember to run this CLI with 'tsx', native types flag --experimental-strip-types in node, or transpile it first.`);
-        process.exit(1);
-      }
-    }
+function findConfigPath(): string | null {
+  const root = process.cwd();
+  for (const file of CONFIG_FILES) {
+    const rootPath = path.resolve(root, file);
+    if (fs.existsSync(rootPath)) return rootPath;
+    const srcPath = path.resolve(root, 'src', file);
+    if (fs.existsSync(srcPath)) return srcPath;
   }
-
-  console.error('❌ No envium.config.(js|ts) found.');
-  console.log('💡 Run `npx envium init` first to generate a base configuration.');
-  process.exit(1);
+  return null;
 }
 
-function normalizeParsedEnvToSchema(parsed: any): any {
+function getConfigCandidates(): string[] {
+  const root = process.cwd();
+  const candidates: string[] = [];
+  for (const file of CONFIG_FILES) {
+    candidates.push(path.resolve(root, file));
+    candidates.push(path.resolve(root, 'src', file));
+  }
+  return candidates;
+}
+
+async function loadSchema() {
+  const configPath = findConfigPath();
+  if (!configPath) {
+    console.error('No envium.config.(js|ts) found in root or src/.');
+    console.log('Run `npx envium init` first to generate a base configuration.');
+    process.exit(1);
+  }
+
+  try {
+    const module = await import(`file://${configPath}`);
+    return module.default?.schema || module.schema || module.default;
+  } catch (err) {
+    console.error(`[Envium] Error executing ${configPath}.\nIf you use native TS, remember to run this CLI with 'tsx', native types flag --experimental-strip-types in node, or transpile it first.`);
+    process.exit(1);
+  }
+}
+
+function normalizeParsedEnvToSchema(parsed: any, insideGroup = false): any {
   const result: any = {};
 
   for (const key in parsed) {
@@ -44,12 +60,14 @@ function normalizeParsedEnvToSchema(parsed: any): any {
 
     const value = parsed[key];
 
+    // Prevent splitting keys like ACCESS_KEY_ID when inside a group
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-      result[key] = normalizeParsedEnvToSchema(value);
+      result[key] = normalizeParsedEnvToSchema(value, true);
       continue;
     }
 
-    if (key.includes('_')) {
+    // Only split on underscore at root level, not inside groups
+    if (key.includes('_') && !insideGroup) {
       const parts = key.split('_');
       let current = result;
 
@@ -77,17 +95,18 @@ function normalizeParsedEnvToSchema(parsed: any): any {
 async function run() {
   if (command === 'init') {
     const ext = isTsFlag ? 'ts' : 'js';
+    const existingConfig = findConfigPath();
     const configPath = path.resolve(process.cwd(), `envium.config.${ext}`);
     
-    if (fs.existsSync(configPath)) {
+    if (existingConfig) {
       console.log('[Envium] Configuration already exists.');
       
       const envPath = path.resolve(process.cwd(), '.env');
       if (!fs.existsSync(envPath)) {
-        console.log('💡 No .env file found. Generating a template .env from existing config...');
+        console.log('No .env file found. Generating a template .env from existing config...');
         const schema = await loadSchema();
         ExampleGen.generate(schema, envPath);
-        console.log('✅ Created .env template! Please fill in your real values.');
+        console.log('Created .env template! Please fill in your real values.');
       }
       return;
     }
@@ -107,7 +126,6 @@ async function run() {
             str += `${indent}${k}: ${buildSchemaString(obj[k], indent + '  ')},\n`;
           } else {
             const type = typeof obj[k];
-            // Warning: Don't inject actual values as default for security. Just define the fields.
             str += `${indent}${k}: { type: '${type}', required: true },\n`;
           }
         }
@@ -118,17 +136,10 @@ async function run() {
       const normalized = normalizeParsedEnvToSchema(parsedData);
       const schemaString = buildSchemaString(normalized);
       template = `// Envium Synchronization Schema (Autogenerated from your current .env)\nexport const schema = ${schemaString}${isTsFlag ? ' as const;' : ';'}\n`;
-      console.log(`✅ Created envium.config.${ext} based on your existing .env file (Values omitted for security).`);
+      console.log(`Created envium.config.${ext} based on your existing .env file (Values omitted for security).`);
     } else {
-      template = `// Envium Synchronization Schema
-export const schema = {
-  PORT: { type: 'number', required: true, default: 3000, description: 'Server port' },
-  DATABASE: {
-    HOST: { type: 'string', required: true, description: 'Database host url' },
-    USER: { type: 'string', required: true, description: 'Database authorization user' }
-  }
-}${isTsFlag ? ' as const;' : ';'}\n`;
-      console.log(`✅ Created envium.config.${ext} with example schema (No valid .env file detected).`);
+      template = `// Envium Synchronization Schema\nexport const schema = {\n  PORT: { type: 'number', required: true, default: 3000, description: 'Server port' },\n  DATABASE: {\n    HOST: { type: 'string', required: true, description: 'Database host url' },\n    USER: { type: 'string', required: true, description: 'Database authorization user' }\n  }\n}${isTsFlag ? ' as const;' : ';'}\n`;
+      console.log(`Created envium.config.${ext} with example schema (No valid .env file detected).`);
     }
 
     fs.writeFileSync(configPath, template, 'utf8');
@@ -138,18 +149,12 @@ export const schema = {
   if (command === 'update') {
     const isDryRun = args.includes('--dry-run');
     const ext = isTsFlag ? 'ts' : 'js';
-    const possibleConfigPaths = [
-      path.resolve(process.cwd(), 'envium.config.ts'),
-      path.resolve(process.cwd(), 'envium.config.js'),
-      path.resolve(process.cwd(), 'envium.config.mjs'),
-      path.resolve(process.cwd(), 'envium.config.cjs')
-    ];
-
+    const possibleConfigPaths = getConfigCandidates();
     const configPath = possibleConfigPaths.find((p) => fs.existsSync(p)) || path.resolve(process.cwd(), `envium.config.${ext}`);
 
     const envPath = path.resolve(process.cwd(), '.env');
     if (!fs.existsSync(envPath)) {
-      console.error('❌ No .env file found to update from.');
+      console.error('No .env file found to update from.');
       process.exit(1);
     }
 
@@ -176,20 +181,20 @@ export const schema = {
     const template = `// Envium Synchronization Schema (Autogenerated from your current .env)\nexport const schema = ${schemaString}${isTsFlag ? ' as const;' : ';'}\n`;
 
     if (isDryRun) {
-      console.log('🔍 [dry-run] envium.config update preview (no file changes):');
+      console.log('[dry-run] envium.config update preview (no file changes):');
       console.log(template);
       return;
     }
 
     fs.writeFileSync(configPath, template, 'utf8');
-    console.log(`✅ Updated envium config at ${configPath} and synced new vars from .env.`);
+    console.log(`Updated envium config at ${configPath} and synced new vars from .env.`);
     return;
   }
 
   if (command === 'gen-docs') {
     const schema = await loadSchema();
     DocGenerator.generateMD(schema);
-    console.log('✅ ENV_DOCS.md synced directly from your config schema!');
+    console.log('ENV_DOCS.md synced directly from your config schema!');
     return;
   }
 
@@ -197,7 +202,68 @@ export const schema = {
     const schema = await loadSchema();
     ExampleGen.generate(schema);
     DocGenerator.generateMD(schema);
-    console.log('🚀 .env.example and ENV_DOCS.md successfully synced from your envium.config!');
+    console.log('.env.example and ENV_DOCS.md successfully synced from your envium.config!');
+    return;
+  }
+
+  if (command === 'group') {
+    const envPath = path.resolve(process.cwd(), '.env');
+    if (!fs.existsSync(envPath)) {
+      console.error('No .env file found to group.');
+      process.exit(1);
+    }
+    const content = fs.readFileSync(envPath, 'utf8');
+    const parseResult = Parser.parse(content);
+    const minSize = args.includes('--min') ? parseInt(args[args.indexOf('--min') + 1], 10) || 2 : 2;
+    const dryRun = args.includes('--dry-run');
+
+    const grouped = autoGroupEnvData(parseResult.data, minSize);
+    const newContent = serializeEnv(grouped);
+
+    if (newContent === content) {
+      console.log('No changes needed -- flat vars already organized.');
+      return;
+    }
+
+    if (dryRun) {
+      console.log('[dry-run] Preview of auto-grouped .env:');
+      console.log('-'.repeat(40));
+      console.log(newContent);
+      console.log('-'.repeat(40));
+      console.log('Run without --dry-run to apply.');
+      return;
+    }
+
+    fs.writeFileSync(envPath, newContent, 'utf8');
+    console.log('Flat env vars auto-grouped by prefix in .env!');
+    return;
+  }
+
+  if (command === 'flatten') {
+    const envPath = path.resolve(process.cwd(), '.env');
+    if (!fs.existsSync(envPath)) {
+      console.error('No .env file found to flatten.');
+      process.exit(1);
+    }
+    const content = fs.readFileSync(envPath, 'utf8');
+    const parseResult = Parser.parse(content);
+
+    const flatContent = serializeFlatEnv(parseResult.data);
+
+    const outputIndex = args.indexOf('--output');
+    const outputPath = outputIndex !== -1
+      ? path.resolve(process.cwd(), args[outputIndex + 1])
+      : path.resolve(process.cwd(), '.env.production');
+
+    const toStdout = args.includes('--stdout');
+
+    if (toStdout) {
+      console.log(flatContent);
+      return;
+    }
+
+    fs.writeFileSync(outputPath, flatContent, 'utf8');
+    console.log(`Flat .env generated at ${outputPath}`);
     return;
   }
 
@@ -205,29 +271,31 @@ export const schema = {
     const schema = await loadSchema();
     const envPath = path.resolve(process.cwd(), '.env');
     if (!fs.existsSync(envPath)) {
-      console.error('❌ No .env file found to check against the schema.');
+      console.error('No .env file found to check against the schema.');
       process.exit(1);
     }
     try {
       const parseResult = Parser.parse(fs.readFileSync(envPath, 'utf8'));
       NativeValidator.validate(parseResult.data, schema);
-      console.log('✅ Great! Your .env file strictly complies with the defined schema.');
+      console.log('Great! Your .env file strictly complies with the defined schema.');
     } catch (e: any) {
-      console.error('❌ Schema Validation Failure:\\n', e.message);
+      console.error(`Schema Validation Failure:\n${e.message}`);
       process.exit(1);
     }
     return;
   }
 
   console.log(`
-  Envium CLI 🚀 - The Zero-Boilerplate Synchronization Bridge
+  Envium CLI - The Zero-Boilerplate Synchronization Bridge
   
   Commands:
-    npx envium init [--ts]  Generate a base js or typescript configuration schema
+    npx envium init [--ts]         Generate a base js or typescript configuration schema
     npx envium update [--dry-run]  Update the existing config schema from .env changes
-    npx envium gen-docs     Update the ENV_DOCS.md based on your config file
-    npx envium gen-assets   Sync docs and .env.example placeholders instantly
-    npx envium check        Check validity of .env against your defined scheme config
+    npx envium gen-docs            Update the ENV_DOCS.md based on your config file
+    npx envium gen-assets          Sync docs and .env.example placeholders instantly
+    npx envium check               Check validity of .env against your defined scheme config
+    npx envium group [--min 2]     Auto-group flat env vars by prefix in .env
+    npx envium flatten [--output]  Generate flat .env.production for cloud deployment
   `);
 }
 

@@ -26,6 +26,14 @@ export interface EnviumConfig {
   mode?: 'development' | 'production';
   watch?: boolean;
   schema?: SchemaNode;
+  /** Groups flat env vars by prefix (e.g. AWS_*) into <GROUP> blocks. Dev only. */
+  autoGroup?: boolean;
+  /**
+   * Additional .env files to load and merge on top of the base file.
+   * Later files override earlier ones.
+   * When not specified, auto-detects .env.local (dev) or .env.production (prod).
+   */
+  envFiles?: string[];
 }
 
 export interface ParseMetadata {
@@ -61,9 +69,18 @@ export interface EnvChanges {
   data: EnvData;
 }
 
+export function defineSchema<T extends SchemaNode>(schema: T): T {
+  return schema;
+}
+
 export type EnvProxy<T extends SchemaNode = any> = InferSchema<T> & {
+  init(config?: EnviumConfig & { schema?: T }): void;
   on?(event: string, listener: (...args: any[]) => void): void;
   off?(event: string, listener: (...args: any[]) => void): void;
   emit?(event: string, ...args: any[]): boolean;
   onChange?(keys: string | string[], listener: (changes: EnvChanges) => void): void;
+  readonly activeMode: 'development' | 'production';
+  readonly isInitialized: boolean;
+  destroy?(): void;
+  readonly env?: any;
 };

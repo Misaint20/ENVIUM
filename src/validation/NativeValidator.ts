@@ -1,11 +1,6 @@
 import { EnvData, SchemaNode, FieldDefinition } from '../types';
 
 export class NativeValidator {
-  /**
-   * Validates environmental data against the provided schema definition.
-   * Modifies the data argument with defaults if missing but available.
-   * Throws errors immediately upon invalidation.
-   */
   static validate(data: EnvData, schema: SchemaNode, prefix = ''): void {
     for (const key in schema) {
       if (Object.prototype.hasOwnProperty.call(schema, key)) {
