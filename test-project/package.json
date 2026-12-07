@@ -14,7 +14,7 @@
     "run:all": "bash run-all.sh"
   },
   "dependencies": {
-    "envium-js": "file:/Users/misaintmurillo/Documents/CodigosVSC/Envium/envium-js-1.2.0.tgz"
+    "envium-js": "file:.."
   },
   "devDependencies": {
     "@types/node": "^25.5.0",

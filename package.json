@@ -1,9 +1,10 @@
 {
   "name": "envium-js",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "The Zero-Boilerplate & Type-Safe Environment Manager with SOLID principles.",
   "author": "Misaint Murillo",
   "license": "MIT",
+  "type": "module",
   "keywords": [
     "env",
     "environment",
@@ -13,55 +14,69 @@
     "solid",
     "security"
   ],
-  "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "sideEffects": false,
   "bin": {
     "envium": "dist/cli.cjs"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Misaint20/ENVIUM"
+    "url": "git+https://github.com/Misaint20/ENVIUM.git"
   },
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./cli": {
+      "types": "./dist/cli.d.cts",
+      "import": "./dist/cli.cjs",
+      "require": "./dist/cli.cjs"
     },
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "SECURITY.md"
   ],
   "scripts": {
     "dev": "tsup --watch",
     "build": "tsup",
     "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.typecheck.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "typecheck": "tsc --noEmit",
-    "prepublishOnly": "npm run build && npm run test:coverage"
+    "bench": "node bench/index.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "check:package": "npx --yes publint && npx --yes @arethetypeswrong/cli --pack . --profile node16",
+    "prepublishOnly": "npm run build && npm run test:coverage && npm run check:package"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "overrides": {
-    "esbuild": ">=0.28.1"
+    "esbuild": "0.28.1"
   },
   "publishConfig": {
     "access": "public",
     "provenance": true
   },
   "devDependencies": {
-    "@types/node": "^25.5.0",
-    "@vitest/coverage-v8": "^4.1.10",
-    "tsup": "^8.5.1",
-    "typescript": "^6.0.2",
-    "vitest": "^4.1.2"
+    "@types/node": "24.19.2",
+    "@vitest/coverage-v8": "4.1.12",
+    "tsup": "8.5.1",
+    "typescript": "6.0.2",
+    "vitest": "4.1.12"
   }
 }

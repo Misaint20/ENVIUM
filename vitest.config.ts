@@ -7,22 +7,20 @@ export default defineConfig({
       provider: 'v8',
       include: ['src/**/*.ts'],
       exclude: [
-        // Entry points / integration (need mocking)
+        // The CJS/ESM entry guard has no branching logic worth unit testing.
         'src/cli.ts',
-        'src/index.ts',
-        // Type-only (no logic to test)
-        'src/types/index.ts',
+        // Type-only modules.
+        'src/types/**',
+        'src/version.ts',
         'src/security/Strategy.ts',
-        // Re-export barrels
+        // Re-export barrel.
         'src/utils/flattening/index.ts',
-        // Generators are secondary
-        'src/generators/**',
       ],
       thresholds: {
-        statements: 80,
-        branches: 70,
-        functions: 85,
-        lines: 80,
+        statements: 90,
+        branches: 85,
+        functions: 90,
+        lines: 90,
       },
       reporter: ['text', 'lcov', 'html'],
       reportsDirectory: './coverage',
