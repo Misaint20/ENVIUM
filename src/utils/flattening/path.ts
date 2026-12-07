@@ -1,85 +1,154 @@
 import type { EnvData, SchemaNode } from '../../types/index.js';
+import { EnviumConfigError } from '../../errors.js';
+import { isSafeKeyShape, safeSet } from '../safeObject.js';
+
+/** Hard cap for schema/data traversal, independent of the parse limits. */
+export const MAX_SCHEMA_DEPTH = 64;
 
 export function inferNestedPath(flatKey: string): string[] {
-  return flatKey.split('_');
+  const parts = flatKey.split('_');
+
+  if (parts.length <= 1) return [flatKey];
+  if (parts.some((part) => !isSafeKeyShape(part))) return [flatKey];
+
+  return parts;
 }
 
-export function setNestedValue(obj: EnvData, path: string[], value: any): void {
-  let current = obj;
+export function setNestedValue(obj: EnvData, path: readonly string[], value: unknown): void {
+  if (path.length === 0) return;
 
-  for (let i = 0; i < path.length - 1; i++) {
-    const segment = path[i];
-    if (!current[segment] || typeof current[segment] !== 'object') {
-      current[segment] = {};
+  let current: EnvData = obj;
+
+  for (let index = 0; index < path.length - 1; index += 1) {
+    const segment = path[index];
+    if (segment === undefined) continue;
+
+    if (!isSafeKeyShape(segment)) {
+      throw new EnviumConfigError(`Unsafe path segment '${segment.slice(0, 32)}'.`, 'ENVIUM_CONFIG_INVALID', {
+        path: path.join('.'),
+      });
     }
-    current = current[segment] as EnvData;
+
+    const existing = Object.prototype.hasOwnProperty.call(current, segment) ? current[segment] : undefined;
+
+    if (typeof existing !== 'object' || existing === null || Array.isArray(existing)) {
+      const created: EnvData = {};
+      safeSet(current, segment, created);
+      current = created;
+    } else {
+      current = existing as EnvData;
+    }
   }
 
-  current[path[path.length - 1]] = value;
+  const leaf = path[path.length - 1];
+  if (leaf !== undefined) safeSet(current, leaf, value);
 }
 
-export function getNestedValue(obj: EnvData, path: string[]): any {
-  let current: any = obj;
+export function getNestedValue(obj: EnvData, path: readonly string[]): unknown {
+  let current: unknown = obj;
+
   for (const segment of path) {
-    if (!current || typeof current !== 'object') {
-      return undefined;
-    }
-    current = current[segment];
+    if (!isSafeKeyShape(segment)) return undefined;
+    if (typeof current !== 'object' || current === null) return undefined;
+    if (!Object.prototype.hasOwnProperty.call(current, segment)) return undefined;
+    current = (current as Record<string, unknown>)[segment];
   }
+
   return current;
 }
 
 function findNestedLeafPaths(
   flatKey: string,
   schema: SchemaNode,
-  currentPath: string[] = []
+  currentPath: readonly string[],
+  depth: number,
+  visited: WeakSet<object>
 ): string[][] {
+  if (depth > MAX_SCHEMA_DEPTH) {
+    throw new EnviumConfigError('Schema exceeds the maximum supported depth.', 'ENVIUM_VALIDATION_DEPTH');
+  }
+  if (visited.has(schema)) {
+    throw new EnviumConfigError('Schema contains a circular reference.', 'ENVIUM_CONFIG_INVALID');
+  }
+  visited.add(schema);
+
   let matches: string[][] = [];
 
-  for (const key in schema) {
+  for (const key of Object.keys(schema)) {
     const node = schema[key];
     const nodePath = [...currentPath, key];
 
-    if (typeof node === 'object' && node !== null && 'type' in node) {
-      if (key === flatKey) {
-        matches.push(nodePath);
-      }
-    } else if (typeof node === 'object' && node !== null) {
-      matches = matches.concat(findNestedLeafPaths(flatKey, node as SchemaNode, nodePath));
+    if (node === undefined) continue;
+    if (!isSafeKeyShape(key)) {
+      throw new EnviumConfigError(`Unsafe schema key '${key.slice(0, 32)}'.`, 'ENVIUM_CONFIG_INVALID', {
+        path: nodePath.join('.'),
+      });
+    }
+
+    if (typeof node === 'object' && 'type' in node) {
+      if (key === flatKey) matches.push(nodePath);
+    } else if (typeof node === 'object') {
+      matches = matches.concat(
+        findNestedLeafPaths(flatKey, node as SchemaNode, nodePath, depth + 1, visited)
+      );
     }
   }
 
+  visited.delete(schema);
   return matches;
 }
 
+/**
+ * Maps a flat key (`SERVER_PORT`) to its schema path (`['SERVER','PORT']`).
+ * Ambiguous leaf fallbacks are skipped with a warning instead of guessing.
+ */
 export function findNestedPath(
   flatKey: string,
   schema: SchemaNode,
-  currentPath: string[] = [],
-  allowLeafFallback = true
+  currentPath: readonly string[] = [],
+  allowLeafFallback = true,
+  depth = 0,
+  visited = new WeakSet<object>()
 ): string[] | null {
-  for (const key in schema) {
-    const node = schema[key];
-    const testPath = [...currentPath, key];
-    const testFlatKey = testPath.join('_');
+  if (depth > MAX_SCHEMA_DEPTH) {
+    throw new EnviumConfigError('Schema exceeds the maximum supported depth.', 'ENVIUM_VALIDATION_DEPTH');
+  }
+  if (visited.has(schema)) {
+    throw new EnviumConfigError('Schema contains a circular reference.', 'ENVIUM_CONFIG_INVALID');
+  }
+  visited.add(schema);
 
-    if (testFlatKey === flatKey) {
+  for (const key of Object.keys(schema)) {
+    const node = schema[key];
+    if (node === undefined) continue;
+    if (!isSafeKeyShape(key)) {
+      throw new EnviumConfigError(`Unsafe schema key '${key.slice(0, 32)}'.`, 'ENVIUM_CONFIG_INVALID');
+    }
+
+    const testPath = [...currentPath, key];
+    if (testPath.join('_') === flatKey) {
+      visited.delete(schema);
       return testPath;
     }
 
-    if (typeof node === 'object' && node !== null && !('type' in node)) {
-      const found = findNestedPath(flatKey, node as SchemaNode, testPath, allowLeafFallback);
-      if (found) return found;
+    if (typeof node === 'object' && !('type' in node)) {
+      // Leaf fallback only makes sense once, at the whole-schema level; running it
+      // per subtree would pick the first of several ambiguous leaves silently.
+      const found = findNestedPath(flatKey, node as SchemaNode, testPath, false, depth + 1, visited);
+      if (found) {
+        visited.delete(schema);
+        return found;
+      }
     }
   }
 
+  visited.delete(schema);
+
   if (allowLeafFallback) {
-    const leafHits = findNestedLeafPaths(flatKey, schema, currentPath);
-    if (leafHits.length === 1) {
-      return leafHits[0];
-    }
+    const leafHits = findNestedLeafPaths(flatKey, schema, currentPath, depth, new WeakSet());
+    if (leafHits.length === 1) return leafHits[0] ?? null;
     if (leafHits.length > 1) {
-      const paths = leafHits.map(p => p.join('.')).join(', ');
+      const paths = leafHits.map((path) => path.join('.')).join(', ');
       console.warn(`[Envium] Ambiguous leaf key '${flatKey}' matches multiple schema paths: ${paths}. Skipping.`);
     }
   }

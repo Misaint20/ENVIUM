@@ -1,50 +1,62 @@
-import { SchemaNode, FieldDefinition } from '../types';
+import type { FieldSpec, SchemaNode } from '../types/index.js';
 import * as fs from 'node:fs';
 
 export class ExampleGen {
+  /** Writes a `.env.example` template that never contains real values. */
   static generate(schema: SchemaNode, outputPath: string = '.env.example'): void {
-    const lines = ExampleGen.traverseSchemaForExample(schema);
-    fs.writeFileSync(outputPath, lines, 'utf8');
+    const lines = ExampleGen.entries(schema);
+    fs.writeFileSync(outputPath, `${lines.join('\n').trim()}\n`, 'utf8');
   }
 
-  private static traverseSchemaForExample(schema: SchemaNode): string {
-    let rootResult = '';
-    let groupResult = '';
-    
-    for (const key in schema) {
-      if (Object.prototype.hasOwnProperty.call(schema, key)) {
-        const node = schema[key];
-        
-        if (typeof node === 'object' && node !== null && !('type' in node)) {
-          groupResult += `\n<${key}>\n`;
-          for (const subKey in node) {
-            const subNode = (node as SchemaNode)[subKey] as FieldDefinition;
-            if (subNode.description) {
-              groupResult += `# ${subNode.description}\n`;
-            }
-            if (subNode.required) {
-              groupResult += `# REQUIRED\n`;
-            }
-            const defaultVal = subNode.default !== undefined 
-                ? String(subNode.default) 
-                : (subNode.required ? `(REQUIRED_${subNode.type})` : '');
-            groupResult += `${subKey}=${defaultVal}\n\n`;
-          }
-        } else {
-          const def = node as FieldDefinition;
-          if (def.description) {
-            rootResult += `# ${def.description}\n`;
-          }
-          if (def.required) {
-            rootResult += `# REQUIRED\n`;
-          }
-          const defaultVal = def.default !== undefined 
-              ? String(def.default) 
-              : (def.required ? `(REQUIRED_${def.type})` : '');
-          rootResult += `${key}=${defaultVal}\n\n`;
-        }
+  private static placeholder(field: FieldSpec): string {
+    if (field.default !== undefined) return String(field.default);
+    if (field.required) return `(REQUIRED_${field.type})`;
+    return '';
+  }
+
+  private static entries(schema: SchemaNode, depth = 0): string[] {
+    if (depth > 64) return [];
+
+    const root: string[] = [];
+    const groups: string[] = [];
+
+    for (const key of Object.keys(schema)) {
+      const node = schema[key];
+      if (node === undefined) continue;
+
+      if (typeof node === 'object' && !('type' in node)) {
+        groups.push(`<${key}>`);
+        groups.push(...ExampleGen.groupEntries(node as SchemaNode, depth + 1));
+        groups.push(`</${key}>`, '');
+      } else {
+        const field = node as FieldSpec;
+        if (field.description) root.push(`# ${field.description}`);
+        if (field.required) root.push('# REQUIRED');
+        root.push(`${key}=${ExampleGen.placeholder(field)}`, '');
       }
     }
-    return (rootResult + groupResult).trim() + '\n';
+
+    return [...root, ...groups];
+  }
+
+  private static groupEntries(schema: SchemaNode, depth: number): string[] {
+    const lines: string[] = [];
+
+    for (const key of Object.keys(schema)) {
+      const node = schema[key];
+      if (node === undefined) continue;
+
+      if (typeof node === 'object' && !('type' in node)) {
+        lines.push(`<${key}>`, ...ExampleGen.groupEntries(node as SchemaNode, depth + 1), `</${key}>`);
+        continue;
+      }
+
+      const field = node as FieldSpec;
+      if (field.description) lines.push(`# ${field.description}`);
+      if (field.required) lines.push('# REQUIRED');
+      lines.push(`${key}=${ExampleGen.placeholder(field)}`, '');
+    }
+
+    return lines;
   }
 }
