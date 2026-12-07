@@ -6,7 +6,7 @@ Envium is the modern solution for Node.js environment variable management. Unlik
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Misaint20/ENVIUM/ci.yml?style=for-the-badge&label=CI&color=6366F1)](https://github.com/Misaint20/ENVIUM/actions/workflows/ci.yml)
 [![Publish](https://img.shields.io/github/actions/workflow/status/Misaint20/ENVIUM/publish.yml?style=for-the-badge&label=Publish&color=0A66C2)](https://github.com/Misaint20/ENVIUM/actions/workflows/publish.yml)
-[![coverage](https://img.shields.io/badge/coverage-94.8%25-22C55E?style=for-the-badge)](https://github.com/Misaint20/ENVIUM/actions/workflows/ci.yml)
+[![coverage](https://img.shields.io/badge/coverage-95.5%25-22C55E?style=for-the-badge)](https://github.com/Misaint20/ENVIUM/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/envium-js?color=6366F1&style=for-the-badge)](https://www.npmjs.com/package/envium-js)
 [![npm downloads](https://img.shields.io/npm/dm/envium-js?color=0A66C2&style=for-the-badge)](https://www.npmjs.com/package/envium-js)
 [![license](https://img.shields.io/github/license/misaint20/envium?color=FF7F50&style=for-the-badge)](https://github.com/Misaint20/ENVIUM/blob/main/LICENSE)
@@ -16,13 +16,14 @@ Envium is the modern solution for Node.js environment variable management. Unlik
 ## 🚀 Features
 
 - **📂 Group Segmentation:** Organize logically using `[GROUP]` or `<GROUP>` syntax natively inside your `.env` files.
-- **🛡️ Differential Security:** Applies Strict **Immutability** (`writable: false`, `configurable: false`) in Production and permissive **Hot-Reloading** (`fs.watch` with 100ms debounce) in Development.
+- **🛡️ Differential Security:** Production proxies reject `set`/`delete`/`defineProperty` at every nesting level, while development keeps mutable snapshots and **Hot-Reloading** (`fs.watch` with 100ms debounce).
 - **🛑 Fail-Fast Validation:** Automatically checks runtime variables against a schema. The system prevents app execution if any required variable is missing or mismatched.
-- **🪄 Magic TypeScript Autocomplete:** Inject your schema once and gain deep nested autocomplete (e.g. `env.SERVER.PORT`) powered by native TypeScript generics. Zero `.d.ts` boilerplate.
+- **🪄 Real TypeScript Autocomplete:** `createEnvium({ schema })` returns a fully inferred proxy (`env.SERVER.PORT`), including optional fields, `FlatKeys` for change listeners and a `ReadonlyEnv` type for production.
+- **🔒 Safe by Construction:** Prototype-polluting keys are rejected, numbers that would lose precision stay strings, production writes throw at every nesting level, and secrets are redacted from `toJSON`/`JSON.stringify` output. `console.log`/`util.inspect` are not a redaction boundary.
 - **🔄 Flat Destructuring:** Destructure environment variables using flat keys within groups (e.g. `const { ACCESS_KEY_ID } = env.AWS;`) alongside nested access.
 - **📐 Flat Aliases:** 3+-level deep nested fields get automatic flat alias keys inside their group (e.g. `env.AWS.ACCESS_KEY_ID` mirrors `env.AWS.ACCESS.KEY.ID`).
 - **☁️ Cloud Deployments Compatible:** Unflattening engine maps flat CI/CD variables (like `DATABASE_PORT=5432` from Vercel or AWS) into grouped `env.DATABASE.PORT` without changing code.
-- **🔄 Auto-Group (Dev):** Automatically groups flat env vars by prefix (e.g. `AWS_*` → `<AWS>`) in development mode. Triggered via config or CLI `npx envium group`.
+- **🔄 Auto-Group (CLI):** Groups flat env vars by prefix (e.g. `AWS_*` → `<AWS>`) with `npx envium group [--write]`; it previews by default.
 - **🛠️ Automated CLI DX:** Integrated CLI for generating `.env.example`, Markdown documentation, validation hooks, grouping, and flattening.
 
 ---
@@ -62,7 +63,9 @@ Both `[GROUP]` and `<GROUP>` are supported. Closing tags are optional.
 
 ```typescript
 // envium.config.ts
-export const schema = {
+import { defineSchema } from 'envium-js';
+
+export const schema = defineSchema({
   SERVER: {
     PORT: { type: 'number', required: true, default: 8080 },
     DEBUG: { type: 'boolean' }
@@ -71,7 +74,7 @@ export const schema = {
     HOST: { type: 'string', required: true },
     USER: { type: 'string' }
   }
-} as const;
+});
 ```
 
 Or generate it automatically: `npx envium init --ts`
@@ -79,14 +82,24 @@ Or generate it automatically: `npx envium init --ts`
 ### 3. Initialize Envium
 
 ```typescript
-import { envium } from 'envium-js';
+import { createEnvium } from 'envium-js';
 import { schema } from './envium.config';
 
-// Initialize once in your app's entry point
-envium.init({
+// Typed factory: env.SERVER.PORT is inferred as number
+export const env = createEnvium({
   schema,
   watch: process.env.NODE_ENV !== 'production'
 });
+```
+
+Prefer the singleton? Augment `EnviumSchema` once and `envium` autocompletes too:
+
+```typescript
+declare module 'envium-js' {
+  interface EnviumSchema {
+    SERVER: { PORT: { type: 'number'; required: true } };
+  }
+}
 ```
 
 ### 4. Use anywhere
@@ -94,11 +107,11 @@ envium.init({
 After initialization, import `envium` anywhere. Node.js module caching ensures the singleton is shared:
 
 ```typescript
-import { envium } from 'envium-js';
+import { env } from './env';
 
 const connection = createConnection({
-  host: envium.DATABASE.HOST,
-  port: envium.SERVER.PORT
+  host: env.DATABASE.HOST,
+  port: env.SERVER.PORT
 });
 ```
 
@@ -152,15 +165,25 @@ import { env } from 'envium-js'; // backward-compatible alias
 ### Configuration
 
 ```typescript
-interface EnviumConfig {
-  path?: string;          // Path to .env file (default: '.env' — project root)
-  mode?: 'development' | 'production';  // Auto-detected from NODE_ENV
-  watch?: boolean;        // Watch for .env changes in dev (default: true)
-  schema?: SchemaNode;    // Type schema for validation
-  autoGroup?: boolean;    // Auto-group flat vars by prefix in dev (default: false)
-  envFiles?: string[];    // Additional env files to merge (see Multi-Environment section below)
+interface EnviumConfig<T> {
+  path?: string;                  // .env path (default: '.env')
+  mode?: 'development' | 'production';
+  watch?: boolean;                // Dev watcher (default: true)
+  schema?: T;                     // Enables inference and validation
+  envFiles?: string[];            // Extra files merged on top of the base file
+  processEnv?: 'read' | 'write' | 'none'; // default: 'none'
+  autocast?: 'all' | 'schema' | 'none';   // default: 'schema'
+  onDuplicate?: 'error' | 'warn' | 'last';// default: 'warn'
+  redact?: RegExp | string[] | ((key: string) => boolean);
+  limits?: Partial<ParseLimits>;  // file/line/variable/depth caps
+  readonly?: boolean;             // Accepted; annotate ReadonlyEnv for compile-time readonly
+  logger?: Partial<EnviumLogger>; // silent in production by default
+  /** @deprecated Use `npx envium group --write` instead. */
+  autoGroup?: boolean;
 }
 ```
+
+`autocast: 'schema'` (the default) keeps fields declared as `string` as strings, even when the value looks numeric. Use `'all'` for legacy auto-casting and `'none'` to keep every raw value as a string.
 
 ### Events
 
@@ -209,12 +232,13 @@ This ensures **zero false positives** — hitting "Save" without edits doesn't t
 
 ## 🛡️ Security: process.env Isolation
 
-Envium does **not** pass the entire `process.env` to its internal merge logic by default. The caller controls what environment variables reach the unflattening engine:
+`processEnv` defaults to `'none'` in v2:
 
-- **With schema:** `init()` passes `process.env` explicitly to allow CI/CD overrides (e.g. `SERVER_PORT=80` on Vercel overriding `.env` values).
-- **Without schema:** `process.env` is **not** passed, preventing system variables (`npm_package_name`, `LS_COLORS`) from leaking into the parsed result.
+- **`'none'` (default):** Envium neither reads nor writes `process.env`. Nothing leaks into child processes.
+- **`'read'`:** `process.env` overrides the parsed `.env` (useful for CI/CD dashboards) without writing anything back.
+- **`'write'`:** also injects the parsed tree into `process.env`. Flat aliases are only written in development, never in production.
 
-This eliminates entire classes of bugs where system env vars were accidentally split into nested objects.
+Production data is only reachable through immutable proxies: any assignment, `defineProperty` or `delete` throws `TypeError`, at the root or inside a group. `AUTH.TOKEN` and similar keys are redacted as `***` in `toJSON`/`JSON.stringify(env)`; `console.log`/`util.inspect` are not a redaction boundary, so never log the proxy. Use `env.reveal('AUTH.TOKEN')` when the raw value is genuinely required.
 
 ---
 
@@ -344,8 +368,8 @@ Envium detects `SERVER_PORT` and maps it to `envium.SERVER.PORT`. Your applicati
 # Generate initial config schema from .env
 npx envium init [--ts]
 
-# Update config schema when .env changes
-npx envium update [--dry-run]
+# Regenerate the config from .env (preview unless --write)
+npx envium update [--write]
 
 # Generate Markdown documentation
 npx envium gen-docs
@@ -353,15 +377,24 @@ npx envium gen-docs
 # Generate .env.example + documentation
 npx envium gen-assets
 
+# Generate envium.d.ts augmentations
+npx envium gen-types
+
 # Validate .env against schema
 npx envium check
 
-# Auto-group flat env vars by prefix (e.g. AWS_* -> <AWS>)
-npx envium group [--min 2] [--dry-run]
+# Auto-group flat env vars by prefix (preview unless --write)
+npx envium group [--min 2] [--write]
 
-# Flatten grouped .env to flat format for cloud deployment
+# Flatten grouped .env for cloud deployment
 npx envium flatten [--output path] [--stdout]
+
+# Help and version
+npx envium --help
+npx envium --version
 ```
+
+Destructive commands preview without values by default, write atomically, keep a `.env.bak` copy, refuse paths outside the project and never print secret values (except the explicit `flatten --stdout`).
 
 ---
 
@@ -369,47 +402,62 @@ npx envium flatten [--output path] [--stdout]
 
 ```typescript
 import type {
-  EnvData,          // { [key: string]: EnvValue | EnvGroup }
-  EnvValue,         // string | number | boolean
-  EnvGroup,         // { [key: string]: EnvValue | EnvGroup }
-  EnvChanges,       // { keys, changes, data }
-  EnvProxy,         // Fully typed proxy interface
+  Envium,           // InferSchema<T> & EnviumApi<T>
+  ReadonlyEnv,      // DeepReadonly<InferSchema<T>> & EnviumApi<T>
   EnviumConfig,     // Configuration options
-  SchemaNode,       // Recursive schema definition
-  FieldSpec,        // { type, required?, default?, description? }
-  FieldDefinition,  // Alias for FieldSpec
-  FieldType,        // 'string' | 'number' | 'boolean'
-  ParseResult,      // { data, metadata }
-  ParseMetadata,    // { style, keySourceMap, groups }
+  EnviumLogger,
+  EnviumSchema,     // Module augmentation point
+  FlatKeys,         // 'SERVER_PORT' | ... for onChange
   InferSchema,      // Infers TS types from schema
-  SchemaField,      // Infers field type with required/optional
+  InferType,
+  DeepReadonly,
+  SchemaNode,
+  FieldSpec,        // Discriminated: default must match type
+  EnvData, EnvValue, EnvGroup, EnvChanges,
+  ParseResult, ParseMetadata, ParseLimits, ParseOptions,
 } from 'envium-js';
+
+import { defineSchema, createEnvium, EnviumError } from 'envium-js';
 ```
 
 ---
 
 ## 📊 Quality & Coverage
 
-| Metric | Current | Threshold |
-|--------|---------|-----------|
-| Statements | 94.8% | ≥ 80% |
-| Branches | 88.64% | ≥ 70% |
-| Functions | 95.23% | ≥ 85% |
-| Lines | 96.33% | ≥ 80% |
+| Metric | Threshold |
+|--------|-----------|
+| Statements | ≥ 90% |
+| Branches | ≥ 85% |
+| Functions | ≥ 90% |
+| Lines | ≥ 90% |
 
-CI enforces coverage thresholds and runs `npm audit` on every push and release.
+CI runs on Node 20/22/24 and enforces typechecking, coverage, `npm audit` (high), `npm audit signatures`, `publint`, `arethetypeswrong`, a CJS/ESM/CLI smoke test and a tarball inspection on every push and release.
 
 ---
 
 ## 🔧 Development
 
 ```bash
-npm run build          # Build with tsup (ESM + CJS + types)
+npm run build          # tsup: ESM + CJS + types (Node 20 target)
 npm test               # Run tests
-npm run test:coverage  # Run tests with coverage
-npm run typecheck      # TypeScript type checking
-npm run lint           # Alias for typecheck
+npm run test:coverage  # Tests + enforced coverage thresholds
+npm run typecheck      # src + compile-time inference fixtures
+npm run bench          # init/read benchmark with budgets
+npm run smoke          # Loads dist CJS, ESM and the CLI
+npm run check:package  # publint + arethetypeswrong
 ```
+
+Requires Node.js 20 or newer. Runtime dependencies: zero.
+
+Measured with `npm run bench` on Node 25 (macOS arm64); budgets fail the run when exceeded:
+
+| Scenario | Measured | Budget |
+|----------|----------|--------|
+| `init` with 100 vars | ~0.6 ms | — |
+| `init` with 1,000 vars | ~1.9 ms | ≤ 50 ms |
+| `init` with 10,000 vars | ~10.9 ms | — |
+| 1M flat reads | ~0.15 µs/read | ≤ 3× plain object |
+| Packed tarball | 49.1 kB | ≤ 100 kB |
 
 ---
 
@@ -428,7 +476,7 @@ Contributions are welcome! Envium follows SOLID principles and aims for a clean,
 
 - **Architecture:** Each module should have a single responsibility (SRP). New features should extend existing interfaces (OCP), not modify them.
 - **Dependencies:** Zero runtime dependencies is a hard requirement. PRs introducing external npm packages will be rejected unless exceptional.
-- **Testing:** All new code must have tests. Coverage thresholds are enforced in CI (stmts ≥ 80%, branches ≥ 70%). Run `npm run test:coverage` before submitting.
+- **Testing:** All new code must have tests. Coverage thresholds are enforced in CI (statements ≥ 90%, branches ≥ 85%, functions ≥ 90%, lines ≥ 90%). Run `npm run test:coverage` before submitting.
 - **TypeScript:** Strict mode enabled. No `any` unless absolutely necessary. All public APIs must have typed signatures.
 - **Commit style:** Conventional commits preferred (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`).
 - **PR scope:** Keep PRs focused. If you're fixing multiple unrelated issues, open separate PRs.
@@ -437,14 +485,18 @@ Contributions are welcome! Envium follows SOLID principles and aims for a clean,
 
 ```
 src/
+├── config/        # File discovery, limits and merge
 ├── core/          # Parser, Caster, Injector, ProxyFactory
+├── runtime/       # createEnvium, API proxy, hot reload
 ├── security/      # DevStrategy, ProdStrategy (IStrategy)
 ├── validation/    # NativeValidator
 ├── generators/    # DocGenerator, TypeGen, ExampleGen
-├── utils/
-│   ├── flattening/  # path, merge, schema, aliases
-│   └── envSerializer.ts
-├── index.ts       # Unified envium proxy
+├── cli/           # CLI command implementations
+├── utils/         # safeObject, redact, fsSafe, flattening, serializer
+├── errors.ts      # Typed, coded errors
+├── logger.ts      # Silent/console loggers
+├── limits.ts      # Parser limits
+├── index.ts       # Typed singleton and public exports
 └── cli.ts         # CLI entry point
 ```
 

@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-03
+
+### Breaking changes
+
+- **Node.js 20+** is required (`engines`); Node 18 is no longer supported.
+- **`processEnv` defaults to `'none'`.** Values are no longer copied to `process.env` unless you opt in with `'read'` or `'write'`.
+- **Production snapshots are read-only at every level.** `set`, `delete`, `defineProperty` and prototype changes throw `TypeError` through the proxy. Development keeps mutable snapshots and hot reload.
+- **Stricter parsing:** keys and groups must match `[A-Za-z_][A-Za-z0-9_]*`; `__proto__`, `constructor` and `prototype` are rejected; unbalanced quotes, control characters, files over 1 MiB, more than 10,000 variables and schemas deeper than 64 levels fail with coded errors.
+- **Casting preserves identifiers:** integers over 15 digits, values over `Number.MAX_SAFE_INTEGER` and zero-padded IDs stay strings instead of becoming lossy numbers or `Infinity`. `autocast` defaults to `'schema'`.
+- **`autoGroup` no longer rewrites files;** use `npx envium group --write`. CLI destructive commands preview by default.
+- **`ParseMetadata.keySourceMap` removed** (it was built but never consumed).
+
+### Added
+
+- `createEnvium<T>(config)` factory returning `InferSchema<T> & EnviumApi<T>`, with `EnviumSchema` augmentation for the singleton.
+- Discriminated `FieldSpec` union so `default` must match `type`; `FlatKeys` for `onChange('SERVER_PORT')`; typed `change`/`reload` events; exported `ReadonlyEnv`/`DeepReadonly`.
+- Coded error hierarchy: `EnviumError`, `EnviumParseError`, `EnviumValidationError`, `EnviumConfigError`, `EnviumSecurityError` (`code`, `path`, `line`, `cause`).
+- `processEnv: 'read' | 'write' | 'none'`, `logger`, `redact`, `autocast: 'all' | 'schema' | 'none'`, `onDuplicate`, `limits` and `readonly` options.
+- Secret redaction by default in `toJSON`/`JSON.stringify` and error messages; `console.log`/`inspect` are not a redaction boundary. Explicit `reveal(key)` for raw values.
+- Safe object helpers (`safeSet`, `safeGet`, `safeDelete`, `deepFreeze`), atomic CLI writes (`0o600`, `.bak`, symlink refusal) and path containment.
+- Real benchmarks (`bench/`) with budgets, smoke tests for CJS/ESM/CLI, package metadata checks (`publint`, `arethetypeswrong`) and provenance publishing via OIDC.
+
+### Changed
+
+- Split `index.ts` into `config/`, `runtime/`, `cli/`, `logger.ts`, `errors.ts` and `limits.ts`; proxies are cached with `WeakMap` and schema lookups use a precomputed `Map`.
+- CLI gained `--help`/`--version`, previews by default, `gen-assets`, `gen-types`, TS config support and documented exit codes.
+- Build targets Node 20, omits source maps, minifies only the CLI and publishes types first in `exports`.
+- Tarball is ~49 kB; runtime dependencies remain zero.
+
+### Security
+
+- Prototype-pollution PoCs (`__proto__`, `constructor`, `prototype`) now fail closed for keys, groups, schemas and `envFiles`.
+- No aliases are written to `process.env` in production; development aliases are opt-in through `processEnv: 'write'`.
+- Test suite grew to 230 tests, including adversarial parsing, immutability, redaction and CLI filesystem tests. Coverage: statements 91.5%, branches 86.9%, functions 93.4%, lines 95.5%.
+
 ## [1.2.0] - 2026-07-20
 
 ### Added
