@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DevStrategy } from '../../src/security/DevStrategy.js';
 import * as fs from 'fs';
+import * as nodePath from 'node:path';
 
 vi.mock('fs');
 
@@ -33,7 +34,10 @@ describe('Development Hot Reloading Strategy', () => {
     target.DEBUG = 'false';
     expect(target.DEBUG).toBe('false');
 
-    expect(fs.watch).toHaveBeenCalledWith('mock-envium.env', expect.any(Function));
+    expect(fs.watch).toHaveBeenCalledWith(
+      nodePath.dirname(nodePath.resolve('mock-envium.env')),
+      expect.any(Function)
+    );
   });
 
   it('should close the watcher and clean up on destroy', () => {
@@ -87,7 +91,24 @@ describe('Development Hot Reloading Strategy', () => {
     expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('should ignore non-change events from the watcher', () => {
+  it('should reload on rename events produced by atomic saves', () => {
+    const strategy = new DevStrategy('mock-envium.env');
+    const target: any = {};
+    const data = { PORT: 3000 };
+
+    vi.spyOn(fs, 'readFileSync').mockReturnValue('PORT=8080');
+    const reloadSpy = vi.fn();
+    strategy.on('reload', reloadSpy);
+
+    strategy.apply(target, data as any);
+
+    watchCallback('rename');
+    vi.advanceTimersByTime(200);
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('should ignore unrelated directory entries', () => {
     const strategy = new DevStrategy('mock-envium.env');
     const target: any = {};
     const data = { PORT: 3000 };
@@ -97,8 +118,7 @@ describe('Development Hot Reloading Strategy', () => {
 
     strategy.apply(target, data as any);
 
-    // Simulate a 'rename' event (directory watchers on some platforms)
-    watchCallback('rename');
+    watchCallback('change', 'other-file.env');
     vi.advanceTimersByTime(200);
 
     expect(reloadSpy).not.toHaveBeenCalled();

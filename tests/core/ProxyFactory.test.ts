@@ -164,13 +164,22 @@ describe('ProxyFactory', () => {
 
     it('should provide custom inspect for nested proxy', () => {
       const strategy = createMockStrategy();
-      const data: any = { LEVEL1: { KEY: 'val' } };
+      const data: any = { LEVEL1: { VALUE: 'visible' } };
       const proxy = ProxyFactory.createNestedProxy(data, strategy);
 
       const nested = proxy.LEVEL1;
       const inspect = nested[Symbol.for('nodejs.util.inspect.custom')];
       expect(typeof inspect).toBe('function');
-      expect(inspect()).toEqual({ KEY: 'val' });
+      expect(inspect()).toEqual({ VALUE: 'visible' });
+    });
+
+    it('should redact sensitive keys by default', () => {
+      const strategy = createMockStrategy();
+      const proxy = ProxyFactory.createNestedProxy({ API_KEY: 'super-secret', PORT: 3000 }, strategy);
+
+      const inspect = proxy[Symbol.for('nodejs.util.inspect.custom')];
+      expect(inspect()).toEqual({ API_KEY: '***', PORT: 3000 });
+      expect(JSON.parse(JSON.stringify(proxy))).toEqual({ API_KEY: '***', PORT: 3000 });
     });
   });
 

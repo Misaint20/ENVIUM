@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "noUnusedLocals": false
+  },
+  "include": ["src/**/*", "tests/types/**/*"],
+  "exclude": ["node_modules", "dist", "bench", "coverage", "test-project"]
+}
